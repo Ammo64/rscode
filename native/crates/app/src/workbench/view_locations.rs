@@ -83,14 +83,32 @@ enum Destination {
 impl Workbench {
     /// `views.customizations` with its three maps, as `getStoredViewCustomizationsValue` parses it.
     pub(super) fn view_customizations(&self) -> Value {
-        let stored: Option<Value> = self.profile_storage.lock().unwrap().get(VIEWS_CUSTOMIZATIONS_KEY).and_then(|stored| serde_json::from_str(stored).ok());
-        let mut customizations = stored.filter(Value::is_object).unwrap_or_else(|| json!({}));
-        for key in ["viewContainerLocations", "viewLocations", "viewContainerBadgeEnablementStates"] {
-            if !customizations[key].is_object() {
-                customizations[key] = json!({});
-            }
+        (*self.read_view_customizations()).clone()
+    }
+
+    /// `view_customizations` to read: parsed once per stored text. The activity bar, the panel and every view's
+    /// container read it while drawing, and parsing the stored JSON on each read was most of a frame's
+    /// allocations (port/notes.md, "View customizations").
+    pub(super) fn read_view_customizations(&self) -> std::rc::Rc<Value> {
+        thread_local! {
+            static PARSED: std::cell::RefCell<Option<(String, std::rc::Rc<Value>)>> = const { std::cell::RefCell::new(None) };
         }
-        customizations
+        let storage = self.profile_storage.lock().unwrap();
+        let stored = storage.get(VIEWS_CUSTOMIZATIONS_KEY).unwrap_or_default();
+        PARSED.with_borrow_mut(|parsed| {
+            if let Some((_, value)) = parsed.as_ref().filter(|(text, _)| text == stored) {
+                return value.clone();
+            }
+            let mut customizations = serde_json::from_str::<Value>(stored).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
+            for key in ["viewContainerLocations", "viewLocations", "viewContainerBadgeEnablementStates"] {
+                if !customizations[key].is_object() {
+                    customizations[key] = json!({});
+                }
+            }
+            let value = std::rc::Rc::new(customizations);
+            *parsed = Some((stored.to_owned(), value.clone()));
+            value
+        })
     }
 
     pub(super) fn save_view_customizations(&self, customizations: &Value) {
@@ -166,7 +184,7 @@ impl Workbench {
 
     /// `getViewContainerByViewId`: the stored container while it exists, else the default one.
     pub(super) fn view_container(&self, view: &MovableView) -> &'static str {
-        let customizations = self.view_customizations();
+        let customizations = self.read_view_customizations();
         let Some(stored) = customizations["viewLocations"][view.id].as_str() else { return view.default_container };
         if is_generated_container(stored) {
             return match customizations["viewContainerLocations"][stored].is_u64() {
@@ -196,7 +214,7 @@ impl Workbench {
     }
 
     fn generated_containers(&self) -> Vec<&'static str> {
-        let customizations = self.view_customizations();
+        let customizations = self.read_view_customizations();
         customizations["viewContainerLocations"].as_object().into_iter().flatten().map(|(id, _)| id.as_str()).filter(|id| is_generated_container(id)).map(static_id).collect()
     }
 
@@ -211,7 +229,7 @@ impl Workbench {
 
     /// `getViewContainerLocation`: the stored location, else the default one.
     pub(super) fn container_location(&self, container: &str) -> Part {
-        match self.view_customizations()["viewContainerLocations"][container].as_u64() {
+        match self.read_view_customizations()["viewContainerLocations"][container].as_u64() {
             Some(code) => location_of_code(code),
             None if is_generated_container(container) => Part::SideBar,
             None => self.default_container_location(container),
