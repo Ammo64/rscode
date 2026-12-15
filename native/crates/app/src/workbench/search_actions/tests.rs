@@ -472,3 +472,35 @@ fn the_history_hint_follows_the_history_keybindings(cx: &mut TestAppContext) {
     assert!(!workbench.read_with(cx, |workbench, _| workbench.show_history_keybinding_hint()));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The Search view's rows are made again only when what they are made of changed (`cached_rows`): the same rows
+/// while nothing did, and the rows `rows` makes after a collapse, a view mode change or another search.
+#[gpui::test]
+fn the_search_rows_are_made_again_only_when_their_input_changed(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-rows-cache", cx);
+    run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alpha", "triggerSearch": true })], cx);
+    workbench.update_in(cx, |workbench, _, _| {
+        let (folders, collapse) = (workbench.search_folders(), workbench.collapse_results());
+        let keys = |rows: &[crate::workbench::search_view::ResultRow]| rows.iter().map(|row| (row.key.clone(), row.depth)).collect::<Vec<_>>();
+        let first = workbench.search.cached_rows(&folders, Some(&collapse));
+        assert!(std::rc::Rc::ptr_eq(&first, &workbench.search.cached_rows(&folders, Some(&collapse))), "nothing changed");
+        assert_eq!(keys(&first), keys(&workbench.search.rows(&folders, Some(&collapse))));
+        let file = workbench.search.result.files[0].path.clone();
+        workbench.search.collapsed.insert(RowKey::File(file), true);
+        let collapsed = workbench.search.cached_rows(&folders, Some(&collapse));
+        assert!(collapsed.len() < first.len(), "the collapsed file's matches left");
+        assert_eq!(keys(&collapsed), keys(&workbench.search.rows(&folders, Some(&collapse))));
+        workbench.search.tree_view = true;
+        assert_eq!(keys(&workbench.search.cached_rows(&folders, Some(&collapse))), keys(&workbench.search.rows(&folders, Some(&collapse))));
+        workbench.search.result.files[0].matches.pop();
+        assert_eq!(keys(&workbench.search.cached_rows(&folders, Some(&collapse))), keys(&workbench.search.rows(&folders, Some(&collapse))), "a match left");
+    });
+    run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "beta", "triggerSearch": true })], cx);
+    workbench.update_in(cx, |workbench, _, _| {
+        let (folders, collapse) = (workbench.search_folders(), workbench.collapse_results());
+        let rows = workbench.search.cached_rows(&folders, Some(&collapse));
+        assert!(rows.iter().all(|row| !matches!(&row.key, RowKey::Match(_, [0, 0, ..]))), "no row of the old search");
+        assert_eq!(rows.len(), workbench.search.rows(&folders, Some(&collapse)).len());
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

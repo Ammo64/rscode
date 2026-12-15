@@ -3,6 +3,7 @@
 //! the results tree of file headers with their count badges and match previews. The commands and the search run are
 //! in search_actions.rs, the results model in search_model.rs.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -141,6 +142,25 @@ pub struct SearchView {
     pub(super) history_update: Option<Task<()>>,
     /// `_replaceHistoryDelayer`: the replace value joins its history 500 ms after it changes.
     pub(super) replace_history_update: Option<Task<()>>,
+    /// The rows of the last draw and what they were made of (`cached_rows`).
+    rows_cache: RefCell<Option<RowsCache>>,
+}
+
+/// What `SearchView::rows` reads, kept to tell whether the rows of the last draw still hold: the folders, the
+/// collapse setting and state, the view mode, and each file's path, folder and match ranges (a row's key and place;
+/// the text a row shows is read when it is drawn).
+#[derive(PartialEq)]
+struct RowsInput {
+    folders: Vec<PathBuf>,
+    collapse_results: Option<String>,
+    tree_view: bool,
+    collapsed: HashMap<RowKey, bool>,
+    files: Vec<(PathBuf, usize, Vec<[usize; 4]>)>,
+}
+
+struct RowsCache {
+    input: RowsInput,
+    rows: Rc<Vec<ResultRow>>,
 }
 
 impl SearchView {
@@ -173,6 +193,7 @@ impl SearchView {
             state: SearchUiState::Idle,
             validation: None,
             message: None,
+            rows_cache: RefCell::new(None),
             warnings: Vec::new(),
             cancellation: None,
             run: None,
@@ -226,6 +247,37 @@ impl SearchView {
 
     /// The rows of the results tree as it is expanded now, in tree order; `None` for every row expanded. `folders` are the workspace folders: in a
     /// multi-root workspace each heads its files; files outside them come last.
+    /// `rows`, made again only when what they are made of changed since the last call: a draw of 20,000 results
+    /// flattened the whole tree each frame (port/notes.md, "Search view rows").
+    pub fn cached_rows(&self, folders: &[PathBuf], collapse_results: Option<&str>) -> Rc<Vec<ResultRow>> {
+        let mut cache = self.rows_cache.borrow_mut();
+        if let Some(cache) = cache.as_ref().filter(|cache| self.rows_input_is(&cache.input, folders, collapse_results)) {
+            return cache.rows.clone();
+        }
+        let input = RowsInput {
+            folders: folders.to_vec(),
+            collapse_results: collapse_results.map(str::to_owned),
+            tree_view: self.tree_view,
+            collapsed: self.collapsed.clone(),
+            files: self.result.files.iter().map(|file| (file.path.clone(), file.folder, file.matches.iter().map(|found| range_key(&found.range)).collect())).collect(),
+        };
+        let rows = Rc::new(self.rows(folders, collapse_results));
+        *cache = Some(RowsCache { input, rows: rows.clone() });
+        rows
+    }
+
+    /// Whether `input` is what `rows` would read now, compared in place.
+    fn rows_input_is(&self, input: &RowsInput, folders: &[PathBuf], collapse_results: Option<&str>) -> bool {
+        input.folders == folders
+            && input.collapse_results.as_deref() == collapse_results
+            && input.tree_view == self.tree_view
+            && input.collapsed == self.collapsed
+            && input.files.len() == self.result.files.len()
+            && input.files.iter().zip(&self.result.files).all(|((path, folder, ranges), file)| {
+                path == &file.path && *folder == file.folder && ranges.len() == file.matches.len() && ranges.iter().zip(&file.matches).all(|(range, found)| *range == range_key(&found.range))
+            })
+    }
+
     pub fn rows(&self, folders: &[PathBuf], collapse_results: Option<&str>) -> Vec<ResultRow> {
         let mut rows = Vec::new();
         let single_file = self.result.file_count() == 1;
@@ -314,7 +366,7 @@ impl SearchView {
         }
         for (index, found) in file_match.matches.iter().enumerate() {
             let range = &found.range;
-            let key = RowKey::Match(file_match.path.clone(), [range.start_line, range.start_column, range.end_line, range.end_column]);
+            let key = RowKey::Match(file_match.path.clone(), range_key(range));
             rows.push(ResultRow { key, depth: depth + 1, kind: RowKind::Match { file, index } });
         }
     }
@@ -335,6 +387,11 @@ impl SearchView {
         }
         collapse_results == "alwaysCollapse" || (count > 10 && collapse_results != "alwaysExpand")
     }
+}
+
+/// A match's start and end as its row key holds them.
+fn range_key(range: &search::text_search::SearchRange) -> [usize; 4] {
+    [range.start_line, range.start_column, range.end_line, range.end_column]
 }
 
 /// The folder below `folder` that `path` is in, `None` for a file of `folder` itself.
@@ -600,7 +657,7 @@ impl Workbench {
     /// The results tree (searchResultsView.ts): 22px rows; a hovered or focused row shows its actions in place of its
     /// count badge.
     fn search_results(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = Rc::new(self.search.rows(&self.search_folders(), Some(&self.collapse_results())));
+        let rows = self.search.cached_rows(&self.search_folders(), Some(&self.collapse_results()));
         let tree_focused = self.search.focus.is_focused(window);
         let count = rows.len();
         let depths: Vec<usize> = rows.iter().map(|row| row.depth).collect();
@@ -610,7 +667,8 @@ impl Workbench {
         let sticky = self.tree_sticky_rows(ListId::Search, &depths);
         let sticky_rows = rows.clone();
         let horizontal = self.horizontal_scrolling(ListId::Search);
-        let widest = self.widest_search_row(&rows);
+        // Only a list that scrolls horizontally is as wide as its widest row.
+        let widest = horizontal.then(|| self.widest_search_row(&rows));
         let list = uniform_list(
             "search-results-list",
             count,
@@ -620,7 +678,7 @@ impl Workbench {
             }),
         )
         .track_scroll(&self.search.scroll)
-        .when(horizontal, |list| list.with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained).with_width_from_item(Some(widest)))
+        .when(horizontal, |list| list.with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained).with_width_from_item(widest))
         .size_full();
         let sticky_elements = sticky.iter().map(|row| self.search_row(&sticky_rows[row.index], row.index, tree_focused, true, cx)).collect();
         let sticky_container = self.tree_sticky_container(ListId::Search, &sticky, sticky_elements, cx);
