@@ -209,3 +209,48 @@ fn wrapping_a_padded_inlay_hint_skips_its_padding_box() {
     assert!((breaks.injected[0] - 7.).abs() < 1e-4, "{:?}", breaks.injected);
     assert_eq!(breaks.hint_splits, []);
 }
+
+#[test]
+fn a_one_column_line_lays_out_as_the_per_char_tables_do() {
+    for text in ["", "a", "let x = f(1);", " \u{1}~ trailing  ", "var a0=function(b){return b*0+\"x0\"};"] {
+        let fast = LineLayout::new(text, 4, []);
+        assert_eq!(fast.uniform, Some(text.len()), "{text:?} takes the one-column path");
+        let slow = LineLayout::per_char(text, 4, Vec::new());
+        assert_eq!(slow.uniform, None);
+        for column in 0..=text.len() + 2 {
+            assert_eq!(fast.x(column), slow.x(column), "x({column}) of {text:?}");
+            assert_eq!(fast.char_x(column), slow.char_x(column), "char_x({column}) of {text:?}");
+            assert_eq!(fast.cursor_x(column, 1), slow.cursor_x(column, 1), "cursor_x({column}) of {text:?}");
+            if column < text.len() {
+                assert_eq!(fast.visible(column), slow.visible(column), "visible({column}) of {text:?}");
+            }
+        }
+        for step in -8..=(text.len() as i32 + 4) * 4 {
+            let x = step as f32 / 4.;
+            assert_eq!(fast.position_at(x), slow.position_at(x), "position_at({x}) of {text:?}");
+            assert_eq!(fast.model_visible(x), slow.model_visible(x), "model_visible({x}) of {text:?}");
+            assert_eq!(fast.model_x(x), slow.model_x(x), "model_x({x}) of {text:?}");
+            assert_eq!(fast.on_injection(x), slow.on_injection(x));
+        }
+        assert_eq!(fast.width(), slow.width());
+        assert_eq!(fast.range(1, 3), slow.range(1, 3));
+        assert_eq!(fast.injection_x().count(), 0);
+    }
+}
+
+#[test]
+fn tabs_wide_chars_and_injections_keep_the_per_char_tables() {
+    assert_eq!(LineLayout::new("a\tb", 4, []).uniform, None);
+    assert_eq!(LineLayout::new("日本", 4, []).uniform, None);
+    assert_eq!(LineLayout::new("abc", 4, [(1, 3., ": T")]).uniform, None);
+    assert_eq!(LineLayout::new("a\tb", 4, []).x(2), 4.);
+}
+
+#[test]
+fn a_minified_line_lays_out_without_per_char_tables() {
+    let line = "var a=function(b){return b*1};".repeat(200_000);
+    let layout = LineLayout::new(&line, 4, []);
+    assert_eq!((layout.text_x.capacity(), layout.visible.capacity()), (0, 0));
+    assert_eq!(layout.x(5_000_000), 5_000_000.);
+    assert_eq!(layout.width(), line.len() as f32);
+}
