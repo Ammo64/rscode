@@ -27,16 +27,21 @@ jobs:
       base: ${{ steps.read.outputs.base }}
       head: ${{ steps.read.outputs.head }}
       tests: ${{ steps.read.outputs.tests }}
+      profile_ref: ${{ steps.read.outputs.profile_ref }}
+      profile_tests: ${{ steps.read.outputs.profile_tests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: read
         run: |
           echo "base=$(jq -r .base .github/perf-ab.json)" >> "$GITHUB_OUTPUT"
           echo "head=$(jq -r .head .github/perf-ab.json)" >> "$GITHUB_OUTPUT"
-          echo "tests=$(jq -r '.tests | join(" ")' .github/perf-ab.json)" >> "$GITHUB_OUTPUT"
+          echo "tests=$(jq -r '(.tests // []) | join(" ")' .github/perf-ab.json)" >> "$GITHUB_OUTPUT"
+          echo "profile_ref=$(jq -r '.profile.ref // ""' .github/perf-ab.json)" >> "$GITHUB_OUTPUT"
+          echo "profile_tests=$(jq -r '(.profile.tests // []) | join(" ")' .github/perf-ab.json)" >> "$GITHUB_OUTPUT"
 
   run:
     needs: config
+    if: needs.config.outputs.tests != ''
     strategy:
       fail-fast: false
       matrix:
@@ -69,3 +74,44 @@ jobs:
           done
           echo "## ${{ matrix.side }}: $(git log --oneline -1)" >> "$GITHUB_STEP_SUMMARY"
           grep -E 'median|opened|ms' perf.txt | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY" || true
+
+  # Where the time goes: the tests under Linux perf, flat (self) and inclusive (children) by symbol.
+  profile:
+    needs: config
+    if: needs.config.outputs.profile_tests != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.config.outputs.profile_ref }}
+      - uses: ./.github/actions/setup
+        with:
+          rust-cache-job: perf-profile
+          save-rust-cache: false
+          build-exthost: false
+      - name: perf
+        run: |
+          sudo apt-get install -y --no-install-recommends linux-tools-common "linux-tools-$(uname -r)" || sudo apt-get install -y --no-install-recommends linux-tools-azure
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          perf --version
+      - name: Build the app test binary
+        working-directory: native
+        run: cargo test --release -p app --locked --no-run
+      - name: Profiles
+        working-directory: native
+        env:
+          TESTS: ${{ needs.config.outputs.profile_tests }}
+        run: |
+          git log --oneline -1
+          for test in $TESTS; do
+            echo "::group::$test"
+            perf record -F 499 --call-graph dwarf,32768 -o perf.data -- cargo test --release -p app --locked -- --ignored --exact "$test" --nocapture --test-threads=1 2>&1 | tail -5 || true
+            echo "--- self time by symbol"
+            perf report -i perf.data --stdio --no-children --sort symbol --percent-limit 0.7 -g none 2>/dev/null | grep -v '^$' | head -60
+            echo "--- inclusive time by symbol"
+            perf report -i perf.data --stdio --children --sort symbol --percent-limit 3 -g none 2>/dev/null | grep -v '^$' | head -80
+            echo "::endgroup::"
+          done
