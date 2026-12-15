@@ -284,6 +284,35 @@ fn editor_beside_expanded_explorer_scroll_frame_time() {
     fixture.measure("Editor, the Explorer's file focused", point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
 }
 
+/// A minified file: one 5.5 MB line of JavaScript, past `editor.maxTokenizationLineLength` and drawn up to
+/// `editor.stopRenderingLineAfter` (port/notes.md, "Long lines"). Reports the open, frames at rest (as the cursor
+/// blink draws them) and frames as the cursor moves along the line (`cursorWordRight`): no frame may lay out the
+/// whole line. The gate is 8 ms at the median and p95.
+#[test]
+#[ignore]
+fn long_line_frame_time() {
+    let mut fixture = fixture("long-line", "{}");
+    let file = fixture.dir.join("folder/minified.js");
+    std::fs::write(&file, "var a=function(b){return b*1+\"x\"};".repeat(160_000)).unwrap();
+    let start = Instant::now();
+    fixture.window.update(&mut fixture.cx, |workbench, window, cx| workbench.open_file(file, true, window, cx)).unwrap();
+    fixture.cx.run_until_parked();
+    let first = fixture.frame(None);
+    let opened = start.elapsed().as_secs_f64() * 1000.;
+    let mut times: Vec<f64> = (0..FRAMES / 2).map(|_| fixture.frame(None)).collect();
+    for _ in 0..FRAMES / 2 {
+        fixture.run("cursorWordRight", Vec::new());
+        times.push(fixture.frame(None));
+    }
+    let column = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.editors.active().unwrap().selections[0].head.column).unwrap();
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
+    assert!(column > 100, "the cursor moved to column {column}");
+    times.sort_by(f64::total_cmp);
+    let (median, p95, max) = (times[times.len() / 2], times[times.len() * 95 / 100], times[times.len() - 1]);
+    eprintln!("Long line, 5.5 MB: opened in {opened:.0} ms, first frame {first:.2} ms; frames median {median:.2} ms, p95 {p95:.2} ms, max {max:.2} ms");
+    assert!(median < 8. && p95 < 8., "long line: median {median:.2} ms, p95 {p95:.2} ms, the gate is 8 ms");
+}
+
 /// A key typed in the terminal panel, echoed by the shell, then drawn: each frame is one byte of output through
 /// `terminal_data` and the draw, over a full 10000-line scrollback. The gate is 16 ms at p95, a 60 Hz frame.
 #[test]
