@@ -1,7 +1,5 @@
 {
-  "tests": [],
-  "profile": {
-    "ref": "af6b28333a4c5cb6ecda8bfa0eb0701e925c2463",
-    "tests": ["workbench::scroll_frame_time::terminal_output_throughput", "workbench::scroll_frame_time::editor_scroll_frame_time"]
-  }
+  "base": "28d22de3b5a390c836265058a8fddf3ec2916eaa",
+  "head": "621400e2b6f391f34df39b2b19f2e589526463d9",
+  "tests": ["workbench::scroll_frame_time::search_results_frame_time"]
 }
