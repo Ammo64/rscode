@@ -300,12 +300,20 @@ fn search_results_frame_time() {
     }
     let found = matches(&mut fixture);
     assert!(found >= 20_000, "{found} results");
+    let shown = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.side_bar_view == super::search_view::SideBarView::Search).unwrap();
+    assert!(shown, "the Search view shows");
     fixture.frame(None);
-    let mut rest: Vec<f64> = (0..FRAMES / 2).map(|_| fixture.frame(None)).collect();
+    // A retained frame draws nothing new; a cursor blink or a hover notifies the workbench, which draws it again.
+    let mut rest: Vec<f64> = (0..FRAMES / 2)
+        .map(|_| {
+            fixture.window.update(&mut fixture.cx, |_, _, cx| cx.notify()).unwrap();
+            fixture.frame(None)
+        })
+        .collect();
     rest.sort_by(f64::total_cmp);
-    eprintln!("Search view, {found} results, at rest: median {:.2} ms, p95 {:.2} ms", rest[rest.len() / 2], rest[rest.len() * 95 / 100]);
-    let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.search.scroll.0.borrow().base_handle.bounds().center()).unwrap();
-    fixture.measure("Search view, 20000 results", position, 5000., |workbench| f32::from(-workbench.search.scroll.0.borrow().base_handle.offset().y));
+    eprintln!("Search view, {found} results, redrawn at rest: median {:.2} ms, p95 {:.2} ms", rest[rest.len() / 2], rest[rest.len() * 95 / 100]);
+    // The results list fills the side bar below the search inputs.
+    fixture.measure("Search view, 20000 results", point(px(160.), px(600.)), 5000., |workbench| f32::from(-workbench.search.scroll.0.borrow().base_handle.offset().y));
 }
 
 /// A key typed in the terminal panel, echoed by the shell, then drawn: each frame is one byte of output through
