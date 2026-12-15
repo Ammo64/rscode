@@ -478,12 +478,13 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     // The extensions the user disabled stay out of the host and the registries (extensionEnablementService.ts).
     let developed: Vec<String> = extensions.iter().filter(|extension| extension.description["isUnderDevelopment"] == true).map(|extension| extension.id.clone()).collect();
     let installed = extensions.clone();
+    let disabled_in_env = workbench::extensions_view::DisabledInEnvironment::from_args(&args);
     // Read before locking storage.profile: for the default profile application_storage is the same mutex.
     let bisect = workbench::extension_bisect::BisectState::read(&application_storage.lock().unwrap());
     let disabled = {
         let mut profile = storage.profile.lock().unwrap();
         let mut workspace_storage = storage.workspace.lock().unwrap();
-        workbench::extensions_view::disabled_at_startup(&installed, &mut profile, workspace.is_some().then_some(&mut *workspace_storage), &developed, bisect.as_ref(), None)
+        workbench::extensions_view::disabled_at_startup(&installed, &mut profile, workspace.is_some().then_some(&mut *workspace_storage), &disabled_in_env, &developed, bisect.as_ref(), None)
     };
     extensions.retain(|extension| !disabled.contains(&extension.id));
     let load_settings = |extensions: &[ScannedExtension]| {
@@ -526,7 +527,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     if let Some(configured) = &virtual_workspace {
         let disabled = {
             let mut profile = storage.profile.lock().unwrap();
-            workbench::extensions_view::disabled_at_startup(&extensions, &mut profile, Some(&mut *storage.workspace.lock().unwrap()), &developed, bisect.as_ref(), Some(configured))
+            workbench::extensions_view::disabled_at_startup(&extensions, &mut profile, Some(&mut *storage.workspace.lock().unwrap()), &disabled_in_env, &developed, bisect.as_ref(), Some(configured))
         };
         if !disabled.is_empty() {
             extensions.retain(|extension| !disabled.contains(&extension.id));
@@ -634,6 +635,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.watch_recently_opened(window, cx);
                 workbench.watch_window_focus(window, cx);
                 workbench.watch_window_close(window, cx);
+                workbench.extensions_viewlet.disabled_in_env = disabled_in_env.clone();
                 workbench.set_installed_extensions(builtins.clone(), user_extensions.clone_for_profile(), developed.clone(), cx);
                 workbench.start_extensions_watcher(cx);
                 workbench.set_user_data_profiles(profile, cx);

@@ -203,3 +203,34 @@ fn copied_extension_info_names_its_store_and_skips_a_missing_link() {
     assert_eq!(last_line(&linkless), "Publisher: Pub");
     assert_eq!(gallery_link(&linkless), None, "Copy Link copies nothing for it");
 }
+
+fn args(list: &[&str]) -> Vec<String> {
+    std::iter::once("rscode").chain(list.iter().copied()).map(str::to_owned).collect()
+}
+
+fn scanned(id: &str, builtin: bool) -> ScannedExtension {
+    let (publisher, name) = id.split_once('.').expect("publisher.name");
+    let description = serde_json::json!({ "publisher": publisher, "name": name, "version": "1.0.0", "engines": { "vscode": "*" }, "isBuiltin": builtin });
+    ScannedExtension { id: id.to_owned(), location: std::path::PathBuf::from(id), description: std::sync::Arc::new(description) }
+}
+
+#[test]
+fn disable_extension_flags_follow_the_environment_service() {
+    assert_eq!(DisabledInEnvironment::from_args(&args(&["folder"])), DisabledInEnvironment::default());
+    let named = DisabledInEnvironment::from_args(&args(&["--disable-extension", "vscode.github", "folder", "--disable-extension", "Vscode.Emmet"]));
+    assert_eq!(named, DisabledInEnvironment { ids: vec!["vscode.github".into(), "Vscode.Emmet".into()], all: false });
+    // environmentService.ts `disableExtensions`: `--disable-extensions` wins over the named ids.
+    let all = DisabledInEnvironment::from_args(&args(&["--disable-extension", "vscode.github", "--disable-extensions"]));
+    assert_eq!(all, DisabledInEnvironment { ids: Vec::new(), all: true });
+}
+
+#[test]
+fn disabled_at_startup_leaves_out_what_the_command_line_disables() {
+    let extensions = [scanned("vscode.github", true), scanned("vscode.emmet", true), scanned("someone.tool", false)];
+    let startup = |disabled_in_env: &DisabledInEnvironment| disabled_at_startup(&extensions, &mut storage::Storage::in_memory(), None, disabled_in_env, &[], None, None);
+    assert_eq!(startup(&DisabledInEnvironment::default()), Vec::<String>::new());
+    // A named built-in is disabled too, matched ignoring case (`areSameExtensions`).
+    assert_eq!(startup(&DisabledInEnvironment { ids: vec!["VSCODE.github".into()], all: false }), vec!["vscode.github".to_owned()]);
+    // `--disable-extensions` leaves the built-ins running (`_isDisabledInEnv`).
+    assert_eq!(startup(&DisabledInEnvironment { ids: Vec::new(), all: true }), vec!["someone.tool".to_owned()]);
+}
