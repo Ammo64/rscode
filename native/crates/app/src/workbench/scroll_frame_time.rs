@@ -284,6 +284,30 @@ fn editor_beside_expanded_explorer_scroll_frame_time() {
     fixture.measure("Editor, the Explorer's file focused", point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
 }
 
+/// The Search view showing 20,000 results (`search.maxResults`, `value` twice on each line of the 20000-line file):
+/// frames at rest, as a cursor blink or a hover draws them, then scrolling the results. The gate is 8 ms at the
+/// median and p95.
+#[test]
+#[ignore]
+fn search_results_frame_time() {
+    let mut fixture = fixture("search-results", "{}");
+    fixture.run("workbench.action.findInFiles", vec![json!({ "query": "value", "triggerSearch": true })]);
+    let matches = |fixture: &mut Fixture| fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.search.result.files.iter().map(|file| file.matches.len()).sum::<usize>()).unwrap();
+    let start = Instant::now();
+    while matches(&mut fixture) < 20_000 && start.elapsed().as_secs() < 120 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fixture.cx.run_until_parked();
+    }
+    let found = matches(&mut fixture);
+    assert!(found >= 20_000, "{found} results");
+    fixture.frame(None);
+    let mut rest: Vec<f64> = (0..FRAMES / 2).map(|_| fixture.frame(None)).collect();
+    rest.sort_by(f64::total_cmp);
+    eprintln!("Search view, {found} results, at rest: median {:.2} ms, p95 {:.2} ms", rest[rest.len() / 2], rest[rest.len() * 95 / 100]);
+    let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.search.scroll.0.borrow().base_handle.bounds().center()).unwrap();
+    fixture.measure("Search view, 20000 results", position, 5000., |workbench| f32::from(-workbench.search.scroll.0.borrow().base_handle.offset().y));
+}
+
 /// A key typed in the terminal panel, echoed by the shell, then drawn: each frame is one byte of output through
 /// `terminal_data` and the draw, over a full 10000-line scrollback. The gate is 16 ms at p95, a 60 Hz frame.
 #[test]
