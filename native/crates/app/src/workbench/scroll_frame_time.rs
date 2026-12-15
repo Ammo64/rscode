@@ -284,6 +284,33 @@ fn editor_beside_expanded_explorer_scroll_frame_time() {
     fixture.measure("Editor, the Explorer's file focused", point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
 }
 
+/// Output throughput of the terminal panel: 5 MB of colored log lines (a build or `type` of a log) through
+/// `terminal_data` in the 4 KiB reads a pseudoconsole gives, a frame drawn every 16 reads as the window would at
+/// 60 Hz. Reports MB/s of the whole path (decode, recording, shell integration, the emulator, the host's data
+/// events and the draws); no gate yet (docs/performance.md, "No budget yet").
+#[test]
+#[ignore]
+fn terminal_output_throughput() {
+    let mut fixture = fixture("terminal-throughput", "{}");
+    fixture.run("workbench.action.terminal.new", Vec::new());
+    let id = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.terminal_view.active_instance_id().unwrap()).unwrap();
+    let output: String = (0..50_000).map(|line| format!("\x1b[2m2026-12-15T08:00:00.{line:06}\x1b[0m \x1b[32mINFO\x1b[0m  [worker-{}] request id={line} path=/api/items/{} status=200\r\n", line % 16, line * 7 % 9973)).collect();
+    fixture.frame(None);
+    let start = Instant::now();
+    let mut frames = 0.;
+    for (index, chunk) in output.as_bytes().chunks(4096).enumerate() {
+        fixture.window.update(&mut fixture.cx, |workbench, window, cx| _ = workbench.terminal_data(id, chunk, window, cx)).unwrap();
+        if index % 16 == 15 {
+            frames += fixture.frame(None);
+        }
+    }
+    fixture.frame(None);
+    let elapsed = start.elapsed().as_secs_f64();
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
+    let megabytes = output.len() as f64 / 1_000_000.;
+    eprintln!("Terminal output, {megabytes:.1} MB in 4 KiB reads: {:.2} s, {:.1} MB/s, of which draws {:.0} ms", elapsed, megabytes / elapsed, frames);
+}
+
 /// A key typed in the terminal panel, echoed by the shell, then drawn: each frame is one byte of output through
 /// `terminal_data` and the draw, over a full 10000-line scrollback. The gate is 16 ms at p95, a 60 Hz frame.
 #[test]
